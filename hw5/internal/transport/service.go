@@ -1,11 +1,15 @@
 package transport
 
-import "hw5/internal/model"
+import (
+	"context"
+
+	"hw5/internal/model"
+)
 
 type OrderService interface {
-	Create(order *model.Order) (*model.Order, error)
-	GetByID(id int) (*model.Order, error)
-	List() ([]*model.Order, error)
-	UpdateStatus(id int, status model.Status) (*model.Order, error)
-	History(id int) ([]model.StatusChange, error)
+	Create(ctx context.Context, order *model.Order) (*model.Order, error)
+	GetByID(ctx context.Context, id int) (*model.Order, error)
+	List(ctx context.Context) ([]*model.Order, error)
+	UpdateStatus(ctx context.Context, id int, status model.Status) (*model.Order, error)
+	History(ctx context.Context, id int) ([]model.StatusChange, error)
 }

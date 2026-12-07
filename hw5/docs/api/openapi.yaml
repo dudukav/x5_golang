@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Orders API
   version: 1.0.0
-  description: In-memory backend service for managing orders and their status history.
+  description: REST service for managing orders and their status history.
 servers:
   - url: /
 paths:
@@ -87,6 +87,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [status]
               properties:
                 status:
@@ -139,6 +140,7 @@ components:
   schemas:
     CreateOrder:
       type: object
+      additionalProperties: false
       required: [items]
       properties:
         customer:
@@ -150,6 +152,7 @@ components:
             $ref: "#/components/schemas/Item"
     Item:
       type: object
+      additionalProperties: false
       required: [name, quantity, price]
       properties:
         name:

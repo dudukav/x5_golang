@@ -1,56 +1,64 @@
 package memory
 
 import (
+	"context"
 	"sort"
 	"sync"
 
 	"hw5/internal/model"
 )
 
-var (
-	ErrAlreadyExists = model.ErrAlreadyExists
-	ErrNotFound      = model.ErrNotFound
-)
-
 type Repository struct {
 	mu     sync.RWMutex
 	orders map[int]*model.Order
+	nextID int
 }
 
-func New() Repository {
-	return Repository{
+func New() *Repository {
+	return &Repository{
 		orders: make(map[int]*model.Order),
+		nextID: 1,
 	}
 }
 
-func (r *Repository) Create(order *model.Order) (*model.Order, error) {
+func (r *Repository) Create(ctx context.Context, order *model.Order) (*model.Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.orders[order.ID]; ok {
-		return order, ErrAlreadyExists
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	stored := cloneOrder(order)
-	r.orders[order.ID] = stored
+	stored.ID = r.nextID
+	r.nextID++
+	r.orders[stored.ID] = stored
 	return cloneOrder(stored), nil
 }
 
-func (r *Repository) GetByID(id int) (*model.Order, error) {
+func (r *Repository) GetByID(ctx context.Context, id int) (*model.Order, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	order, ok := r.orders[id]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, model.ErrNotFound
 	}
 
 	return cloneOrder(order), nil
 }
 
-func (r *Repository) List() ([]*model.Order, error) {
+func (r *Repository) List(ctx context.Context) ([]*model.Order, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	orders := make([]*model.Order, 0, len(r.orders))
 	for _, order := range r.orders {
@@ -60,68 +68,27 @@ func (r *Repository) List() ([]*model.Order, error) {
 	return orders, nil
 }
 
-func (r *Repository) Update(order *model.Order) (*model.Order, error) {
+func (r *Repository) ChangeStatus(ctx context.Context, id int, next func(model.Status) (model.StatusChange, error)) (*model.Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.orders[order.ID]; !ok {
-		return nil, ErrNotFound
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	stored := cloneOrder(order)
-	r.orders[order.ID] = stored
-	return cloneOrder(stored), nil
-}
-
-func (r *Repository) Delete(id int) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if _, ok := r.orders[id]; !ok {
-		return ErrNotFound
-	}
-
-	delete(r.orders, id)
-	return nil
-}
-
-func (r *Repository) GetByCustomer(customer string) ([]*model.Order, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	orders := make([]*model.Order, 0)
-	for _, order := range r.orders {
-		if order.Customer == customer {
-			orders = append(orders, cloneOrder(order))
-		}
-	}
-
-	if len(orders) == 0 {
-		return nil, ErrNotFound
-	}
-
-	return orders, nil
-}
-
-func (r *Repository) GetItems(id int) ([]model.Item, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
 	order, ok := r.orders[id]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, model.ErrNotFound
 	}
-
-	items := make([]model.Item, len(order.Items))
-	copy(items, order.Items)
-	return items, nil
+	change, err := next(order.Status)
+	if err != nil {
+		return nil, err
+	}
+	order.Status = change.Status
+	order.History = append(order.History, change)
+	return cloneOrder(order), nil
 }
 
 func cloneOrder(order *model.Order) *model.Order {
-	if order == nil {
-		return nil
-	}
-
 	cloned := *order
 	cloned.Items = append([]model.Item(nil), order.Items...)
 	cloned.History = append([]model.StatusChange(nil), order.History...)

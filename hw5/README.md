@@ -13,7 +13,7 @@
 
 При создании заказа сервис автоматически:
 
-* назначает последовательный id
+* получает id из последовательности PostgreSQL
 * устанавливает статус ```new```
 * рассчитывает общую стоимость заказа
 * сохраняет время создания
@@ -41,22 +41,19 @@
 
 ## Кодогенерация
 
-В качестве HTTP-контракта используется OpenAPI-спецификация ```internal/transport/openapi.yaml```
-
-На её основе через oapi-codegen генерируются структуры запросов и ответов, HTTP-обработчиков и маршрутизация для Chi.
-
-Для повторной генерации кода используется команда:
+[Контракт OpenAPI](docs/api/openapi.yaml) служит источником типов и маршрутов Chi. Из каталога `hw5`:
 
 ```bash
-cd internal/transport
-go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.6.0 --config oapi-codegen.yaml openapi.yaml
+sh docs/api/generate.sh
 ```
+
+Скрипт использует oapi-codegen v2.6.0 и форматирует результат. Swagger UI доступен по адресу [localhost:8080/swagger/index.html](http://localhost:8080/swagger/index.html), исходный YAML — по адресу [localhost:8080/swagger/openapi.yaml](http://localhost:8080/swagger/openapi.yaml).
 
 ## Валидация
 
 Валидация выполняется на уровне HTTP-транспорта и service
 
-HTTP-слой обрабатывает JSON-тело запроса и параметры пути. Некорректный JSON или идентификатор возвращает ошибку ```400``` в общем формате API
+HTTP-слой обрабатывает JSON-тело запроса и параметры пути. Некорректный JSON, неизвестное поле или неверный идентификатор возвращают ошибку ```400``` в общем формате API
 
 На уровне service проверяются бизнес-правила:
 
@@ -72,51 +69,68 @@ HTTP-слой обрабатывает JSON-тело запроса и пара�
 
 ## Хранение данных
 
-Заказы хранятся в памяти процесса. Репозиторий защищён через ```sync.RWMutex```, поэтому чтение и изменение данных безопасны при конкурентных запросах
+Рабочий сервис подключается к PostgreSQL через пул `database/sql`. Схема состоит из `orders`, `order_items` и `order_status_history`. Номер заказа выдаёт PostgreSQL. Он сохраняется после перезапуска, а после отката транзакции в последовательности возможны пропуски.
 
-После перезапуска сервиса все созданные заказы удаляются, а последовательность идентификаторов начинается заново
+Заказ, его позиции и первая запись истории создаются одной транзакцией. Смена статуса блокирует строку заказа через `SELECT … FOR UPDATE`, проверяет переход и атомарно обновляет заказ и историю. Контекст HTTP-запроса передаётся до SQL. Для каждой операции репозиторий добавляет таймаут.
 
-## Запуск
+## Запуск с чистой базой
 
-По умолчанию сервис запускается на порту ```8080```:
-
-```bash
-go run ./cmd/orders
-```
-
-Адрес можно изменить через переменную окружения ```HTTP_ADDR```:
+Понадобятся Go 1.25 или новее, запущенный PostgreSQL и клиент `psql`. Команды выполняются из `hw5`. Для примера используется локальная роль PostgreSQL с именем текущего пользователя и правом создавать базы.
 
 ```bash
-HTTP_ADDR=:8090 go run ./cmd/orders
+createdb -h localhost orders
+cp .env.example .env
+set -a
+. ./.env
+set +a
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/001_orders.up.sql
+go build -o bin/orders ./cmd/orders
+./bin/orders
 ```
 
-После запуска сервис будет доступен по адресу ```http://localhost:8080```
+Если локальное подключение требует другого пользователя или пароля, задайте свой `DATABASE_URL` в `.env`.
 
-Swagger UI:
+| Переменная | Назначение | Значение по умолчанию |
+| --- | --- | --- |
+| `HTTP_ADDR` | Адрес HTTP-сервера | `:8080` |
+| `DATABASE_URL` | Строка подключения к PostgreSQL | Обязательная |
+| `DB_TIMEOUT` | Лимит времени на одну операцию БД | `3s` |
 
+При `Ctrl+C` или `SIGTERM` сервис прекращает принимать запросы, ждёт завершения активных до 10 секунд и закрывает пул. В stdout пишутся JSON-логи. Заголовок `X-Request-Id` возвращается в ответе и совпадает с `request_id` в журнале.
+
+Чтобы проверить обратную миграцию, остановите приложение и выполните на отдельной учебной базе:
+
+```bash
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/001_orders.down.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/001_orders.up.sql
 ```
-http://localhost:8080/swagger/index.html
-```
 
-OpenAPI-спецификация:
+Миграция `down` удаляет таблицы сервиса вместе с данными.
 
-```
-http://localhost:8080/swagger/openapi.yaml
-```
-
-## Тесты
-
-Для запуска всех тестов используется команда:
+## Проверки
 
 ```bash
 go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+gofmt -l .
+golangci-lint run --no-config --default=none --enable=staticcheck
 ```
 
-Для дополнительной проверки конкурентного доступа можно использовать race detector:
+Для интеграционных тестов передайте URL отдельной тестовой базы через `TEST_DATABASE_URL`. Роли требуется право создавать схемы. Тесты применяют миграции внутри временной схемы и очищают её после прогона. Без переменной выполняются модульные и API-тесты.
 
 ```bash
-go test -race ./...
+createdb -h localhost orders_test
+export TEST_DATABASE_URL='postgresql://localhost:5432/orders_test?sslmode=disable'
+go test -count=1 -coverpkg=./... -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+go test -count=1 -race ./...
 ```
+
+В [GitHub Actions](../.github/workflows/orders.yml) поднимается отдельный PostgreSQL и запускаются эти проверки. Порог 80% применяется к `internal/model` и `internal/transport`. Сгенерированный адаптер `internal/transport/openapi` участвует в общем отчёте.
+
+[План защиты и команды для демо](docs/DEFENSE.md).
 
 ## Пример работы
 

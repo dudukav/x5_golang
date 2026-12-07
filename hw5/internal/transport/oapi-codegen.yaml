@@ -1,6 +1,0 @@
-package: transport
-generate:
-  models: true
-  chi-server: true
-  strict-server: true
-output: api.gen.go
